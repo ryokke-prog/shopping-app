@@ -686,8 +686,15 @@ function openSheet(id){
 // ルームが存在するか（セクションが1つ以上あるか）を確認する
 // ルームが存在するか（roomIndex に登録があるか）を確認する
 async function roomExists(id){
-  const snap=await get(ref(db,`roomIndex/${id}`));
-  return snap.exists();
+  try{
+    if((await get(ref(db,`roomIndex/${id}`))).exists())return true;
+  }catch{/* ルール未反映時は roomIndex が読めないので下の確認に回す */}
+  // ログイン導入前に作ったルーム（roomIndex未登録）：メンバー登録してからセクションを確認
+  const memberRef=ref(db,`rooms/${id}/members/${uid}`);
+  await set(memberRef,true);
+  if((await get(ref(db,`rooms/${id}/sections`))).exists())return true;
+  await remove(memberRef);
+  return false;
 }
 function setBusy(btnId,busy){
   const b=document.getElementById(btnId);
