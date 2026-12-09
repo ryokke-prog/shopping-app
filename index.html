@@ -136,7 +136,7 @@
     }
     .add-row1{display:flex;gap:6px;}
     .add-name{
-      flex:1;height:40px;
+      flex:1;min-width:0;height:40px;
       background:var(--bg2);border:1px solid var(--border);
       border-radius:11px;padding:0 12px;color:var(--text);outline:none;
     }
@@ -168,6 +168,20 @@
     @keyframes justAdded{0%{background:var(--green-bg);transform:translateY(-6px);opacity:0;}25%{transform:none;opacity:1;}70%{background:var(--green-bg);}100%{background:transparent;}}
     .item.just-added{animation:justAdded 1.4s ease-out;}
     .sbtn.busy{opacity:.6;pointer-events:none;}
+    /* VOICE */
+    .mic-btn{
+      width:40px;height:40px;flex-shrink:0;
+      display:none;align-items:center;justify-content:center;
+      background:var(--bg2);border:1px solid var(--border);border-radius:11px;
+      color:var(--text2);cursor:pointer;padding:0;
+      -webkit-tap-highlight-color:transparent;
+    }
+    .mic-btn.supported{display:flex;}
+    .mic-btn svg{width:20px;height:20px;}
+    .mic-btn:active{transform:scale(.94);}
+    .mic-btn.listening{background:var(--red);border-color:var(--red);color:#fff;animation:micPulse 1.2s ease-in-out infinite;}
+    @keyframes micPulse{0%,100%{box-shadow:0 0 0 0 rgba(163,45,45,.45);}50%{box-shadow:0 0 0 7px rgba(163,45,45,0);}}
+    .add-name.listening{border-color:var(--red);}
 
     /* TABS */
     .tabs-bar{
@@ -439,6 +453,9 @@
   <div class="add-bar">
     <div class="add-row1">
       <input class="add-name" id="addInput" placeholder="追加するものを入力..." enterkeyhint="done" onkeydown="addOnEnter(event)">
+      <button class="mic-btn" id="micBtn" type="button" onclick="toggleVoice()" aria-label="音声で追加">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg>
+      </button>
       <div class="qty-stepper">
         <button class="qty-step-btn" onclick="stepQty(-1)">−</button>
         <input class="qty-num" id="addQty" type="number" value="1" min="1">
@@ -935,6 +952,24 @@ window.selectSection=function(key){
 };
 
 // ITEMS
+function pushNewItem(name,qty,memo,orderOffset=0){
+  const sectionItems=Object.values(items).filter(v=>v.sectionId===activeSectionId&&!v.done);
+  const maxOrder=sectionItems.length?Math.max(...sectionItems.map(v=>v.order??v.ts??0)):0;
+  const newRef=push(ref(db,`rooms/${roomId}/items`),{
+    name,
+    qty:String(qty||'1'),
+    memo:memo||'',
+    done:false,
+    by:myName,
+    byUid:uid,
+    ts:Date.now()+orderOffset,
+    sectionId:activeSectionId,
+    tag:activeTagId||null,
+    order:maxOrder+1000+orderOffset,
+  });
+  pendingHighlightKey=newRef.key;
+  return newRef.key;
+}
 window.addItem=function(){
   if(!activeSectionId){showToast('セクションを選択してください');return;}
   const nameEl=document.getElementById('addInput');
@@ -942,21 +977,7 @@ window.addItem=function(){
   const memoEl=document.getElementById('addMemo');
   const name  =nameEl.value.trim();
   if(!name){nameEl.focus();return;}
-  const sectionItems=Object.values(items).filter(v=>v.sectionId===activeSectionId&&!v.done);
-  const maxOrder=sectionItems.length?Math.max(...sectionItems.map(v=>v.order??v.ts??0)):0;
-  const newRef=push(ref(db,`rooms/${roomId}/items`),{
-    name,
-    qty:qtyEl.value||'1',
-    memo:memoEl.value.trim(),
-    done:false,
-    by:myName,
-    byUid:uid,
-    ts:Date.now(),
-    sectionId:activeSectionId,
-    tag:activeTagId||null,
-    order:maxOrder+1000,
-  });
-  pendingHighlightKey=newRef.key;
+  pushNewItem(name,qtyEl.value||'1',memoEl.value.trim());
   render(); // ローカル反映を待たずにハイライトを確実に出す
   flashAddButton();
   nameEl.value='';
@@ -964,6 +985,110 @@ window.addItem=function(){
   memoEl.value='';
   nameEl.focus();
 };
+// VOICE INPUT（Web Speech API。非対応端末ではボタンを出さない）
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+let recog=null,voiceActive=false,voiceCommitted=false,voiceText='';
+const KANJI_NUM={'一':1,'二':2,'三':3,'四':4,'五':5,'六':6,'七':7,'八':8,'九':9,'十':10,
+  'ひと':1,'ふた':2,'みっ':3,'よっ':4,'いつ':5,'むっ':6,'なな':7,'やっ':8,'ここの':9};
+const COUNTERS='個|こ|本|ほん|ぽん|ぼん|つ|パック|袋|ふくろ|枚|まい|缶|かん|箱|はこ|玉|たま|束|丁|ちょう|房|切れ|尾|匹|羽|足|セット|ケース|ダース|リットル|L|l|キロ|kg|グラム|g';
+function kanjiToNum(n){
+  if(KANJI_NUM[n])return KANJI_NUM[n];
+  const i=n.indexOf('十');
+  if(i<0)return 0;
+  return (i===0?1:(KANJI_NUM[n[0]]||0))*10+(n[i+1]?(KANJI_NUM[n[i+1]]||0):0);
+}
+function parseQty(t){
+  // 末尾の「2本」「三個」「ふたつ」などを個数として取り出す
+  const m=t.match(new RegExp('^(.*?)[\\s　]*([0-9０-９]+|[一二三四五六七八九十]+|ひと|ふた|みっ|よっ|いつ|むっ|なな|やっ|ここの)\\s*('+COUNTERS+')$'));
+  if(!m||!m[1].trim())return {name:t,qty:1};
+  let n=m[2].replace(/[０-９]/g,c=>String.fromCharCode(c.charCodeAt(0)-0xFEE0));
+  const q=/^[0-9]+$/.test(n)?parseInt(n,10):kanjiToNum(n);
+  // 重さ・容量の単位は個数ではなくメモ扱い
+  if(/^(リットル|L|l|キロ|kg|グラム|g)$/.test(m[3]))return {name:m[1].trim(),qty:1,memo:m[2]+m[3]};
+  if(!q||q>99)return {name:t,qty:1};
+  return {name:m[1].trim(),qty:q};
+}
+function parseVoice(text){
+  let t=text.replace(/[。！？!?]/g,' ').trim();
+  // 末尾の「を追加して」「買ってきて」などを取り除く
+  t=t.replace(/を?\s*(追加(して|しといて|しておいて|お願い)?(ください|下さい)?|買って(きて|来て)?(ください|下さい)?|買う|お願い(します)?|ください|下さい|いる|欲しい|ほしい)$/,'').trim();
+  // 「、」「,」「スペース」で区切り、さらに「と」「あと」「それから」で区切る
+  const out=[];
+  for(const seg of t.split(/[、，,\s　]+/)){
+    if(!seg)continue;
+    const parts=seg.split(/(?<=.)(?:と|それから|あと)(?=.)/);
+    // 1文字の部分はひらがななら単語の途中とみなす（卵・米などの漢字1文字はOK）
+    const pieces=parts.length>1&&parts.every(p=>p.length>=2||/^[^\u3040-\u309F]$/.test(p))?parts:[seg];
+    for(let p of pieces){
+      p=p.replace(/^(あと|それと|それから)/,'').replace(/を$/,'').replace(/([^\u3040-\u309F])も$/,'$1').trim();
+      if(p)out.push(parseQty(p));
+    }
+  }
+  return out;
+}
+function setVoiceUI(on){
+  voiceActive=on;
+  document.getElementById('micBtn').classList.toggle('listening',on);
+  const inp=document.getElementById('addInput');
+  inp.classList.toggle('listening',on);
+  inp.placeholder=on?'聞き取り中…（例：牛乳と卵2個）':'追加するものを入力...';
+}
+function commitVoice(){
+  if(voiceCommitted)return;
+  voiceCommitted=true;
+  const inp=document.getElementById('addInput');
+  const text=voiceText.trim();
+  inp.value='';
+  if(!text)return;
+  if(!activeSectionId){showToast('セクションを選択してください');return;}
+  const list=parseVoice(text);
+  if(!list.length){showToast('聞き取れませんでした');return;}
+  list.forEach((it,i)=>pushNewItem(it.name,it.qty,it.memo||'',i));
+  render();
+  flashAddButton();
+  showToast('🎤 '+list.map(it=>it.name+(it.qty>1?'×'+it.qty:'')).join('、')+' を追加');
+}
+window.toggleVoice=function(){
+  if(!SR)return;
+  if(voiceActive){try{recog.stop();}catch(e){} return;}
+  if(!activeSectionId){showToast('セクションを選択してください');return;}
+  recog=new SR();
+  recog.lang='ja-JP';
+  recog.interimResults=true;
+  recog.continuous=false;
+  recog.maxAlternatives=1;
+  voiceCommitted=false;voiceText='';
+  recog.onresult=e=>{
+    let txt='',fin=false;
+    for(let i=0;i<e.results.length;i++){txt+=e.results[i][0].transcript;if(e.results[i].isFinal)fin=true;}
+    voiceText=txt;
+    document.getElementById('addInput').value=txt;
+    if(fin){try{recog.stop();}catch(_){}}
+  };
+  recog.onerror=e=>{
+    voiceCommitted=true;
+    document.getElementById('addInput').value='';
+    if(e.error==='not-allowed'||e.error==='service-not-allowed'){
+      showToast('マイクが使えません。設定でマイクを許可するか、キーボードの音声入力をお使いください',4000);
+    }else if(e.error==='no-speech'){
+      showToast('声が聞き取れませんでした');
+    }else if(e.error==='network'){
+      showToast('音声認識に接続できませんでした');
+    }else if(e.error!=='aborted'){
+      showToast('音声入力エラー（'+e.error+'）');
+    }
+  };
+  recog.onend=()=>{setVoiceUI(false);commitVoice();};
+  try{
+    recog.start();
+    setVoiceUI(true);
+    if(navigator.vibrate)navigator.vibrate(30);
+  }catch(e){
+    setVoiceUI(false);
+    showToast('音声入力を開始できませんでした');
+  }
+};
+if(SR)document.getElementById('micBtn').classList.add('supported');
 // Enterで追加（日本語変換の確定Enterは除外）
 window.addOnEnter=function(e){
   if(e.key!=='Enter'||e.isComposing||e.keyCode===229)return;
