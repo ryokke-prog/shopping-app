@@ -3,7 +3,7 @@
 ## 概要
 
 パートナーと買い物リストをリアルタイムで共有できるPWA（Progressive Web App）。
-Netlifyでホスティングし、iPhoneのホーム画面にアプリとして追加できる。
+GitHub Pagesでホスティングし（mainブランチへのpushで自動公開）、iPhoneのホーム画面にアプリとして追加できる。
 
 ---
 
@@ -13,7 +13,7 @@ Netlifyでホスティングし、iPhoneのホーム画面にアプリとして�
 |------|------|
 | フロントエンド | HTML / CSS / Vanilla JS（単一ファイル） |
 | データベース | Firebase Realtime Database |
-| ホスティング | Netlify（無料枠） |
+| ホスティング | GitHub Pages（`/shopping-app/`、mainへのpushで自動公開） |
 | 形式 | PWA（Service Worker・manifest.json） |
 
 ---

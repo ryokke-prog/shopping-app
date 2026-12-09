@@ -164,6 +164,10 @@
       transition:transform .1s,opacity .1s;
     }
     .add-btn:active{transform:scale(.96);opacity:.85;}
+    .add-btn.added{background:var(--green-bg);color:var(--green);}
+    @keyframes justAdded{0%{background:var(--green-bg);transform:translateY(-6px);opacity:0;}25%{transform:none;opacity:1;}70%{background:var(--green-bg);}100%{background:transparent;}}
+    .item.just-added{animation:justAdded 1.4s ease-out;}
+    .sbtn.busy{opacity:.6;pointer-events:none;}
 
     /* TABS */
     .tabs-bar{
@@ -402,7 +406,7 @@
   </div>
   <div class="setup-card">
     <div class="setup-lbl">新しいリストを作る</div>
-    <button class="sbtn sbtn-primary" onclick="createRoom()">新しいリストを作成</button>
+    <button class="sbtn sbtn-primary" id="createBtn" onclick="createRoom()">新しいリストを作成</button>
   </div>
   <div class="setup-or">または</div>
   <div class="setup-card">
@@ -411,7 +415,7 @@
       style="text-transform:uppercase;letter-spacing:3px;font-family:monospace;text-align:center;"
       autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false"
       onkeydown="event.key==='Enter'&&event.preventDefault()">
-    <button class="sbtn sbtn-secondary" onclick="joinRoom()">参加する →</button>
+    <button class="sbtn sbtn-secondary" id="joinBtn" onclick="joinRoom()">参加する →</button>
   </div>
 </div>
 
@@ -434,7 +438,7 @@
 
   <div class="add-bar">
     <div class="add-row1">
-      <input class="add-name" id="addInput" placeholder="追加するものを入力..." onkeydown="if((event.metaKey||event.ctrlKey)&&event.key==='Enter')addItem()">
+      <input class="add-name" id="addInput" placeholder="追加するものを入力..." enterkeyhint="done" onkeydown="addOnEnter(event)">
       <div class="qty-stepper">
         <button class="qty-step-btn" onclick="stepQty(-1)">−</button>
         <input class="qty-num" id="addQty" type="number" value="1" min="1">
@@ -442,8 +446,8 @@
       </div>
     </div>
     <div class="add-row2">
-      <input class="add-memo" id="addMemo" placeholder="メモ（サイズ、ブランドなど）">
-      <button class="add-btn" onclick="addItem()">追加</button>
+      <input class="add-memo" id="addMemo" placeholder="メモ（サイズ、ブランドなど）" enterkeyhint="done" onkeydown="addOnEnter(event)">
+      <button class="add-btn" id="addBtn" onclick="addItem()">追加</button>
     </div>
   </div>
 
@@ -570,8 +574,10 @@
 
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
-import { getDatabase, ref, onValue, push, remove, set, off, update }
+import { getDatabase, ref, onValue, push, remove, set, off, update, get }
   from "https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js";
+import { getAuth, signInAnonymously, onAuthStateChanged }
+  from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
 
 const firebaseConfig = {
   apiKey: "AIzaSyAxx51_JwC4D25aaOpXcQuNKTtcrb_w3gI",
@@ -585,6 +591,17 @@ const firebaseConfig = {
 
 const app = initializeApp(firebaseConfig);
 const db  = getDatabase(app);
+const auth = getAuth(app);
+
+// AUTH（匿名ログイン：画面には出さず、端末ごとに固有のuidを持たせる）
+let uid=null;
+const authReady=new Promise(res=>{const un=onAuthStateChanged(auth,u=>{un();res(u);});});
+async function ensureUser(){
+  await authReady;
+  if(!auth.currentUser)await signInAnonymously(auth);
+  uid=auth.currentUser.uid;
+  return auth.currentUser;
+}
 
 let myName='', roomId='';
 let items={}, sections={}, storeTags={};
@@ -602,7 +619,7 @@ function truncate(s, n){
 }
 function genId(){
   const c='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  return Array.from({length:4},()=>c[Math.floor(Math.random()*c.length)]).join('');
+  return Array.from({length:6},()=>c[Math.floor(Math.random()*c.length)]).join('');
 }
 // dark mode
 function applyTheme(){
@@ -666,25 +683,71 @@ function openSheet(id){
 }
 
 // ROOM
-window.createRoom=function(){
+// ルームが存在するか（セクションが1つ以上あるか）を確認する
+// ルームが存在するか（roomIndex に登録があるか）を確認する
+async function roomExists(id){
+  const snap=await get(ref(db,`roomIndex/${id}`));
+  return snap.exists();
+}
+function setBusy(btnId,busy){
+  const b=document.getElementById(btnId);
+  if(b)b.classList.toggle('busy',busy);
+}
+window.createRoom=async function(){
   const name=document.getElementById('myName').value.trim();
   if(!name){showToast('名前を入力してください');return;}
-  const id=genId();
-  enterRoom(name,id,true);
-  setTimeout(()=>showToast(`コード「${id}」をパートナーに送ってね！`,4000),300);
+  setBusy('createBtn',true);
+  try{
+    await ensureUser();
+    let id=genId();
+    for(let i=0;i<5&&await roomExists(id);i++)id=genId(); // 既存コードとの重複を避ける
+    await enterRoom(name,id,true);
+    setTimeout(()=>showToast(`コード「${id}」をパートナーに送ってね！`,4000),300);
+  }catch{
+    showToast('接続できませんでした。電波を確認してください。');
+  }finally{
+    setBusy('createBtn',false);
+  }
 };
-window.joinRoom=function(){
+window.joinRoom=async function(){
   const name=document.getElementById('myName').value.trim();
   const code=document.getElementById('joinCode').value.trim().toUpperCase();
   if(!name){showToast('名前を入力してください');return;}
   if(code.length<3){showToast('共有コードを入力してください');return;}
-  enterRoom(name,code,false);
-  setTimeout(()=>showToast(`「${code}」のリストに参加しました！`),300);
+  setBusy('joinBtn',true);
+  try{
+    await ensureUser();
+    if(!await roomExists(code)){
+      showToast(`コード「${code}」のリストが見つかりません。もう一度確認してね`,4000);
+      return;
+    }
+    await enterRoom(name,code,false);
+    setTimeout(()=>showToast(`「${code}」のリストに参加しました！`),300);
+  }catch{
+    showToast('接続できませんでした。電波を確認してください。');
+  }finally{
+    setBusy('joinBtn',false);
+  }
 };
-function enterRoom(name,id,isNew){
+async function enterRoom(name,id,isNew){
   myName=name;roomId=id;
   localStorage.setItem(SESSION,JSON.stringify({myName,roomId}));
   document.getElementById('drawerCode').textContent=roomId;
+  try{
+    await ensureUser();
+    // メンバー登録 → 一覧登録の順に送る（オフラインでも止まらないよう完了は待たない）
+    set(ref(db,`rooms/${roomId}/members/${uid}`),true).catch(()=>{});
+    if(isNew){
+      set(ref(db,`roomIndex/${roomId}`),true).catch(()=>{});
+    }else{
+      // 既存ルーム（ログイン導入前に作ったもの）を一覧に登録する
+      get(ref(db,`roomIndex/${roomId}`))
+        .then(s=>{if(!s.exists())return set(ref(db,`roomIndex/${roomId}`),true);})
+        .catch(()=>{});
+    }
+  }catch{
+    showToast('ログインできませんでした。電波を確認してください。');
+  }
   showScreen('mainScreen');
   startListening(isNew);
 }
@@ -692,6 +755,7 @@ window.logout=function(){
   closeDrawer();
   setTimeout(()=>{
     if(!confirm('このリストから退出しますか？'))return;
+    if(uid&&roomId)remove(ref(db,`rooms/${roomId}/members/${uid}`)).catch(()=>{});
     stopListening();
     localStorage.removeItem(SESSION);
     myName='';roomId='';items={};sections={};storeTags={};activeSectionId=null;activeTagId=null;
@@ -873,22 +937,40 @@ window.addItem=function(){
   if(!name){nameEl.focus();return;}
   const sectionItems=Object.values(items).filter(v=>v.sectionId===activeSectionId&&!v.done);
   const maxOrder=sectionItems.length?Math.max(...sectionItems.map(v=>v.order??v.ts??0)):0;
-  push(ref(db,`rooms/${roomId}/items`),{
+  const newRef=push(ref(db,`rooms/${roomId}/items`),{
     name,
     qty:qtyEl.value||'1',
     memo:memoEl.value.trim(),
     done:false,
     by:myName,
+    byUid:uid,
     ts:Date.now(),
     sectionId:activeSectionId,
     tag:activeTagId||null,
     order:maxOrder+1000,
   });
+  pendingHighlightKey=newRef.key;
+  render(); // ローカル反映を待たずにハイライトを確実に出す
+  flashAddButton();
   nameEl.value='';
   qtyEl.value=1;
   memoEl.value='';
   nameEl.focus();
 };
+// Enterで追加（日本語変換の確定Enterは除外）
+window.addOnEnter=function(e){
+  if(e.key!=='Enter'||e.isComposing||e.keyCode===229)return;
+  e.preventDefault();
+  addItem();
+};
+let pendingHighlightKey=null;
+function flashAddButton(){
+  const b=document.getElementById('addBtn');
+  b.textContent='✓ 追加';
+  b.classList.add('added');
+  clearTimeout(b._t);
+  b._t=setTimeout(()=>{b.textContent='追加';b.classList.remove('added');},1200);
+}
 
 window.toggleItem=function(key){
   const item=items[key];if(!item)return;
@@ -1175,10 +1257,18 @@ function render(){
   wrap.innerHTML=html;
   attachLongPress();
   initSortable();
+  if(pendingHighlightKey){
+    const el=wrap.querySelector(`.item[data-key="${pendingHighlightKey}"]`);
+    if(el){
+      el.classList.add('just-added');
+      el.scrollIntoView({block:'nearest',behavior:'smooth'});
+      pendingHighlightKey=null;
+    }
+  }
 }
 
 function itemRow(item,inCart){
-  const isMine=item.by===myName;
+  const isMine=item.byUid?item.byUid===uid:item.by===myName;
   const av=isMine?'av-me':'av-partner';
   const avL=item.by?esc(item.by.charAt(0)):'?';
   const tagName=item.tag&&storeTags[item.tag]?storeTags[item.tag].name:null;
